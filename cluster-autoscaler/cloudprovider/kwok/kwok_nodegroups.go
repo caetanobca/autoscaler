@@ -19,17 +19,20 @@ package kwok
 import (
 	"context"
 	"fmt"
+	"math/rand"
+	"os"
+	"time"
 
+	"github.com/google/uuid"
 	apiv1 "k8s.io/api/core/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/autoscaler/cluster-autoscaler/cloudprovider"
 	"k8s.io/autoscaler/cluster-autoscaler/config"
 	"k8s.io/autoscaler/cluster-autoscaler/simulator/framework"
 	klog "k8s.io/klog/v2"
 )
 
-const (
+var (
 	sizeIncreaseMustBePositiveErr   = "size increase must be positive"
 	maxSizeReachedErr               = "size increase too large"
 	minSizeReachedErr               = "min size reached, nodes will not be deleted"
@@ -41,7 +44,8 @@ const (
 
 // MaxSize returns maximum size of the node group.
 func (nodeGroup *NodeGroup) MaxSize() int {
-	return nodeGroup.maxSize
+	//return nodeGroup.maxSize
+	return 10000
 }
 
 // MinSize returns minimum size of the node group.
@@ -53,6 +57,20 @@ func (nodeGroup *NodeGroup) MinSize() int {
 // number is different from the number of nodes registered in Kubernetes.
 func (nodeGroup *NodeGroup) TargetSize() (int, error) {
 	return nodeGroup.targetSize, nil
+}
+
+// envDuration parses an environment variable into a time.Duration.
+// If the variable is not set or cannot be parsed, it returns 0.
+func envDuration(key string) time.Duration {
+	v := os.Getenv(key) // ex.: "90s", "2m", "0s"
+	if v == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0
+	}
+	return d
 }
 
 // IncreaseSize increases NodeGroup size.
@@ -73,12 +91,27 @@ func (nodeGroup *NodeGroup) IncreaseSize(delta int) error {
 		return fmt.Errorf("couldn't create a template node for nodegroup %s", nodeGroup.name)
 	}
 
+	// Configurável por ambiente:
+	// KWOK_PROVISION_DELAY ex.: "90s" (atraso base)
+	// KWOK_PROVISION_JITTER ex.: "30s" (jitter uniforme [0, JITTER))
+	baseDelay := envDuration("KWOK_PROVISION_DELAY")
+	jitterMax := envDuration("KWOK_PROVISION_JITTER")
+
+	if baseDelay > 0 {
+		jitter := time.Duration(0)
+		if jitterMax > 0 {
+			jitter = time.Duration(rand.Int63n(int64(jitterMax)))
+		}
+		time.Sleep(baseDelay + jitter)
+	}
+
 	for i := 0; i < delta; i++ {
 		node := schedNode.Node()
-		node.Name = fmt.Sprintf("%s-%s", nodeGroup.name, rand.String(5))
+		node.Name = fmt.Sprintf("%s-%s", nodeGroup.name, uuid.New().String())
 		if node.Annotations == nil {
 			node.Annotations = map[string]string{}
 		}
+		node.Labels["kubernetes.io/hostname"] = node.Name
 		node.Annotations["metrics.k8s.io/resource-metrics-path"] = fmt.Sprintf("/metrics/nodes/%s/metrics/resource", node.Name)
 		node.Spec.ProviderID = getProviderID(node.Name)
 		_, err := nodeGroup.kubeClient.CoreV1().Nodes().Create(context.Background(), node, v1.CreateOptions{})

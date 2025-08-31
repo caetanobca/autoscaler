@@ -26,5 +26,8 @@ FROM gcr.io/distroless/static:nonroot
 ARG GOARCH
 COPY --from=builder /workspace/cluster-autoscaler-$GOARCH /cluster-autoscaler
 
+ENV KWOK_PROVISION_DELAY=90s
+ENV KWOK_PROVISION_JITTER=30s
+
 WORKDIR /
 CMD ["/cluster-autoscaler"]
