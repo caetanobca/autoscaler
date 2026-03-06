@@ -21,7 +21,9 @@ import (
 	"fmt"
 	"sync"
 
+	"k8s.io/autoscaler/cluster-autoscaler/simulator/plugins/reliability"
 	"k8s.io/client-go/informers"
+	"k8s.io/klog/v2"
 	schedulerconfig "k8s.io/kubernetes/pkg/scheduler/apis/config"
 	schedulerconfiglatest "k8s.io/kubernetes/pkg/scheduler/apis/config/latest"
 	schedulerframework "k8s.io/kubernetes/pkg/scheduler/framework"
@@ -65,9 +67,31 @@ func NewHandle(informerFactory informers.SharedInformerFactory, schedConfig *sch
 	initMetricsOnce.Do(func() {
 		schedulermetrics.InitMetrics()
 	})
+
+	// Create custom registry with reliability plugin
+	registry := schedulerplugins.NewInTreeRegistry()
+	if err := registry.Register(reliability.Name, reliability.New); err != nil {
+		return nil, fmt.Errorf("couldn't register reliability plugin: %v", err)
+	}
+	klog.V(2).InfoS("Successfully registered reliability plugin in registry", "pluginName", reliability.Name)
+
+	// Enable reliability plugin in the scheduler profile
+	if schedConfig.Profiles[0].Plugins == nil {
+		schedConfig.Profiles[0].Plugins = &schedulerconfig.Plugins{}
+	}
+	schedConfig.Profiles[0].Plugins.Filter.Enabled = append(
+		schedConfig.Profiles[0].Plugins.Filter.Enabled,
+		schedulerconfig.Plugin{Name: reliability.Name},
+	)
+
+	// Log all enabled filter plugins
+	klog.V(2).InfoS("Enabled filter plugins in scheduler profile",
+		"profile", schedConfig.Profiles[0].SchedulerName,
+		"filterPlugins", schedConfig.Profiles[0].Plugins.Filter.Enabled)
+
 	framework, err := schedulerframeworkruntime.NewFramework(
 		context.TODO(),
-		schedulerplugins.NewInTreeRegistry(),
+		registry,
 		&schedConfig.Profiles[0],
 		opts...,
 	)
@@ -75,6 +99,8 @@ func NewHandle(informerFactory informers.SharedInformerFactory, schedConfig *sch
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create scheduler framework; %v", err)
 	}
+
+	klog.V(2).InfoS("Successfully created scheduler framework with reliability plugin")
 
 	return &Handle{
 		Framework:        framework,
